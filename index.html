@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Shopping list</title>
+<style>
+  :root { --accent: #c0573e; --ink: #222; --muted: #777; --line: #e6e0dc; --bg: #fbf8f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.4 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 34rem; margin: 0 auto; padding: 1.2rem 1rem calc(6rem + env(safe-area-inset-bottom)); }
+  .kicker { color: var(--accent); font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; margin: 0; }
+  h1 { font-size: 1.45rem; margin: .2rem 0 1rem; line-height: 1.2; }
+  h2 { font-size: .85rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; margin: 1.4rem 0 .3rem; }
+  ul { list-style: none; margin: 0; padding: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  li { border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  label { display: flex; gap: .75rem; align-items: flex-start; padding: .8rem .9rem; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  input[type=checkbox] { width: 1.25rem; height: 1.25rem; margin: .1rem 0 0; accent-color: var(--accent); flex: none; }
+  .done span { color: var(--muted); text-decoration: line-through; }
+  .from { display: block; font-size: .78rem; color: var(--muted); text-decoration: none !important; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(251,248,246,.96); border-top: 1px solid var(--line);
+         padding: .7rem 1rem calc(.7rem + env(safe-area-inset-bottom)); display: flex; gap: .5rem; justify-content: center; }
+  button { font: inherit; font-size: .95rem; border-radius: 10px; padding: .65rem .9rem; border: 1px solid var(--accent); background: #fff; color: var(--accent); flex: 1; max-width: 11rem; }
+  button.primary { background: var(--accent); color: #fff; }
+  .tabs { display: flex; gap: .4rem; margin-bottom: 1rem; }
+  .tabs button { flex: none; padding: .35rem .8rem; font-size: .85rem; border-color: var(--line); color: var(--ink); }
+  .tabs button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .note { color: var(--muted); font-size: .9rem; }
+  .toast { position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); background: #333; color: #fff; padding: .5rem .9rem; border-radius: 8px; font-size: .9rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="tabs" id="tabs" hidden>
+    <button type="button" id="tabRecipe" aria-pressed="true">This recipe</button>
+    <button type="button" id="tabMine" aria-pressed="false">My list</button>
+  </div>
+  <p class="kicker" id="kicker">Shopping list</p>
+  <h1 id="title">Shopping list</h1>
+  <div id="body"></div>
+</main>
+<div class="bar" id="bar" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+"use strict";
+// The recipe travels in the link itself (after #), so nothing is sent to or stored on any server.
+// Format: #n=<recipe name>&i=<item>~<item>~...&p=<pantry item>~...   ('+' = space)
+const BASKET_KEY = "shop.basket.v1";
+const $ = (id) => document.getElementById(id);
+
+function parseHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  const split = (s) => (s || "").split("~").map((x) => x.trim()).filter(Boolean).slice(0, 60).map((x) => x.slice(0, 200));
+  const name = (q.get("n") || "").trim().slice(0, 120);
+  const items = split(q.get("i")), pantry = split(q.get("p"));
+  return items.length || pantry.length ? { name: name || "Recipe", items, pantry } : null;
+}
+
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: still works, just not remembered */ }
+}
+
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+// rows: [{text, from?}], checked: Set of keys, onToggle(key, on)
+function checklist(rows, checked, onToggle) {
+  const ul = el("ul");
+  rows.forEach((r) => {
+    const key = (r.from ? r.from + "\u0001" : "") + r.text;
+    const box = el("input", { type: "checkbox", checked: checked.has(key) });
+    const label = el("label", {}, box, el("span", {}, r.text, ...(r.from ? [el("small", { className: "from", textContent: r.from })] : [])));
+    const li = el("li", {}, label);
+    const sync = () => li.classList.toggle("done", box.checked);
+    box.addEventListener("change", () => { sync(); onToggle(key, box.checked); });
+    sync();
+    ul.append(li);
+  });
+  return ul;
+}
+
+function asText(title, groups) {
+  const lines = [title];
+  for (const [head, rows] of groups) {
+    if (!rows.length) continue;
+    if (head) lines.push("", head);
+    rows.forEach((r) => lines.push("- " + r));
+  }
+  return lines.join("\n");
+}
+
+async function share(text) {
+  if (navigator.share) {
+    try { await navigator.share({ text }); return; } catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  copy(text);
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast("Copied"); }
+  catch { prompt("Copy this list:", text); }
+}
+
+function button(label, onClick, primary) {
+  const b = el("button", { type: "button", textContent: label, className: primary ? "primary" : "" });
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function setBar(...buttons) {
+  const bar = $("bar"); bar.replaceChildren(...buttons); bar.hidden = !buttons.length;
+}
+
+// --- one recipe ---------------------------------------------------------------------------------
+function showRecipe(r) {
+  const stateKey = "shop.recipe." + r.name;
+  const checked = new Set(load(stateKey, []));
+  const toggle = (k, on) => { on ? checked.add(k) : checked.delete(k); save(stateKey, [...checked]); };
+  $("kicker").textContent = "Shopping list";
+  $("title").textContent = r.name;
+  const body = $("body"); body.replaceChildren();
+  if (r.items.length) body.append(checklist(r.items.map((text) => ({ text })), checked, toggle));
+  if (r.pantry.length) {
+    body.append(el("h2", { textContent: "Probably in your pantry" }), checklist(r.pantry.map((text) => ({ text })), checked, toggle));
+  }
+  body.append(el("p", { className: "note", textContent: "Tap an item to cross it off. Nothing is uploaded; this list lives in the link and on this phone." }));
+  const text = () => asText(r.name + " - shopping list",
+    [["", r.items.filter((x) => !checked.has(x))], ["Check the pantry for:", r.pantry.filter((x) => !checked.has(x))]]);
+  const inBasket = load(BASKET_KEY, []).some((b) => b.name === r.name);
+  setBar(
+    button(inBasket ? "In my list ✓" : "Add to my list", () => { addToBasket(r); showTabs(); toast("Added to My list"); showRecipe(r); }, !inBasket),
+    button("Share", () => share(text())),
+    button("Copy", () => copy(text())),
+  );
+}
+
+// --- several recipes, one trip ------------------------------------------------------------------
+function addToBasket(r) {
+  const basket = load(BASKET_KEY, []).filter((b) => b.name !== r.name);
+  basket.push({ name: r.name, items: r.items, pantry: r.pantry });
+  save(BASKET_KEY, basket);
+}
+
+function showMine() {
+  const basket = load(BASKET_KEY, []);
+  const checked = new Set(load("shop.mine.checked", []));
+  const toggle = (k, on) => { on ? checked.add(k) : checked.delete(k); save("shop.mine.checked", [...checked]); };
+  $("kicker").textContent = basket.length === 1 ? "1 recipe" : basket.length + " recipes";
+  $("title").textContent = "My list";
+  const body = $("body"); body.replaceChildren();
+  if (!basket.length) {
+    body.append(el("p", { className: "note", textContent: "Empty. Scan a recipe's code and tap “Add to my list” to shop for several recipes at once." }));
+    setBar();
+    return;
+  }
+  const rows = basket.flatMap((b) => b.items.map((text) => ({ text, from: b.name })));
+  const pantry = basket.flatMap((b) => b.pantry.map((text) => ({ text, from: b.name })));
+  body.append(checklist(rows, checked, toggle));
+  if (pantry.length) body.append(el("h2", { textContent: "Probably in your pantry" }), checklist(pantry, checked, toggle));
+  const key = (r) => r.from + "\u0001" + r.text;
+  const text = () => asText("Shopping list (" + basket.map((b) => b.name).join(", ") + ")",
+    [["", rows.filter((r) => !checked.has(key(r))).map((r) => r.text)],
+     ["Check the pantry for:", pantry.filter((r) => !checked.has(key(r))).map((r) => r.text)]]);
+  setBar(
+    button("Share", () => share(text()), true),
+    button("Copy", () => copy(text())),
+    button("Clear", () => { if (confirm("Empty My list?")) { save(BASKET_KEY, []); save("shop.mine.checked", []); showMine(); showTabs(); } }),
+  );
+}
+
+// --- tabs ---------------------------------------------------------------------------------------
+let current = null;
+function showTabs() {
+  const has = load(BASKET_KEY, []).length > 0;
+  $("tabs").hidden = !(current && has);
+}
+function select(which) {
+  $("tabRecipe").setAttribute("aria-pressed", String(which === "recipe"));
+  $("tabMine").setAttribute("aria-pressed", String(which === "mine"));
+  which === "recipe" && current ? showRecipe(current) : showMine();
+  window.scrollTo(0, 0);
+}
+$("tabRecipe").addEventListener("click", () => select("recipe"));
+$("tabMine").addEventListener("click", () => select("mine"));
+
+function start() {
+  current = parseHash();
+  showTabs();
+  if (current) {
+    document.title = current.name + " - shopping list";
+    select("recipe");
+  } else {
+    select("mine");
+    if (!load(BASKET_KEY, []).length) {
+      $("kicker").textContent = "Beginner Recipe Book";
+      $("title").textContent = "Shopping list";
+      $("body").replaceChildren(el("p", { className: "note", textContent: "Scan the QR code at the bottom of a recipe to get its shopping list here." }));
+    }
+  }
+}
+window.addEventListener("hashchange", start);
+start();
+</script>
+</body>
+</html>
