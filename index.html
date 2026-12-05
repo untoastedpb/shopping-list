@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src data:">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>Shopping list</title>
@@ -20,15 +20,21 @@
   li:first-child { border-top: 0; }
   label { display: flex; gap: .75rem; align-items: flex-start; padding: .8rem .9rem; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   input[type=checkbox] { width: 1.25rem; height: 1.25rem; margin: .1rem 0 0; accent-color: var(--accent); flex: none; }
-  .done span { color: var(--muted); text-decoration: line-through; }
-  .from { display: block; font-size: .78rem; color: var(--muted); text-decoration: none !important; }
+  .done .main { color: var(--muted); text-decoration: line-through; }
+  .sub { display: block; font-size: .78rem; color: var(--muted); margin-top: .15rem; }
   .bar { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(251,248,246,.96); border-top: 1px solid var(--line);
          padding: .7rem 1rem calc(.7rem + env(safe-area-inset-bottom)); display: flex; gap: .5rem; justify-content: center; }
   button { font: inherit; font-size: .95rem; border-radius: 10px; padding: .65rem .9rem; border: 1px solid var(--accent); background: #fff; color: var(--accent); flex: 1; max-width: 11rem; }
   button.primary { background: var(--accent); color: #fff; }
   .tabs { display: flex; gap: .4rem; margin-bottom: 1rem; }
-  .tabs button { flex: none; padding: .35rem .8rem; font-size: .85rem; border-color: var(--line); color: var(--ink); }
-  .tabs button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .tabs button, .chips button { flex: none; padding: .35rem .8rem; font-size: .85rem; border-color: var(--line); color: var(--ink); }
+  .tabs button[aria-pressed=true], .chips button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin: -.4rem 0 .4rem; }
+  .chips .lead { font-size: .85rem; color: var(--muted); margin-right: .2rem; }
+  .chips button { padding: .3rem .6rem; min-width: 2.6rem; }
+  .recipes li { display: flex; align-items: center; gap: .5rem; padding: .55rem .5rem .55rem .9rem; }
+  .recipes li span { flex: 1; }
+  .recipes button { flex: none; padding: .2rem .55rem; font-size: .8rem; border-color: var(--line); color: var(--muted); }
   .note { color: var(--muted); font-size: .9rem; }
   .toast { position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); background: #333; color: #fff; padding: .5rem .9rem; border-radius: 8px; font-size: .9rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
@@ -47,12 +53,16 @@
 </main>
 <div class="bar" id="bar" hidden></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="qty.js"></script>
 <script>
 "use strict";
 // The recipe travels in the link itself (after #), so nothing is sent to or stored on any server.
 // Format: #n=<recipe name>&i=<item>~<item>~...&p=<pantry item>~...   ('+' = space)
 const BASKET_KEY = "shop.basket.v1";
+const SIZES = [[0.5, "½×"], [1, "1×"], [1.5, "1½×"], [2, "2×"], [3, "3×"], [4, "4×"]];
+const GROUPS = [["buy", ""], ["season", "Seasonings & spices"], ["pantry", "Probably in your pantry"]];
 const $ = (id) => document.getElementById(id);
+const times = (x) => (SIZES.find((s) => s[0] === x) || [x, x + "×"])[1];
 
 function parseHash() {
   const q = new URLSearchParams(location.hash.slice(1));
@@ -81,28 +91,44 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
-// rows: [{text, from?}], checked: Set of keys, onToggle(key, on)
+// one recipe's lines -> entries for Qty.combine
+const entries = (r, x) => r.items.map((text) => ({ text, from: r.name, x })).concat(r.pantry.map((text) => ({ text, from: r.name, x, pantry: true })));
+
+// rows: [{key, main, subs:[text]}], checked: Set of keys
 function checklist(rows, checked, onToggle) {
   const ul = el("ul");
   rows.forEach((r) => {
-    const key = (r.from ? r.from + "\u0001" : "") + r.text;
-    const box = el("input", { type: "checkbox", checked: checked.has(key) });
-    const label = el("label", {}, box, el("span", {}, r.text, ...(r.from ? [el("small", { className: "from", textContent: r.from })] : [])));
-    const li = el("li", {}, label);
+    const box = el("input", { type: "checkbox", checked: checked.has(r.key) });
+    const text = el("span", {}, el("span", { className: "main", textContent: r.main }), ...r.subs.map((s) => el("small", { className: "sub", textContent: s })));
+    const li = el("li", {}, el("label", {}, box, text));
     const sync = () => li.classList.toggle("done", box.checked);
-    box.addEventListener("change", () => { sync(); onToggle(key, box.checked); });
+    box.addEventListener("change", () => { sync(); onToggle(r.key, box.checked); });
     sync();
     ul.append(li);
   });
   return ul;
 }
 
-function asText(title, groups) {
+// combined rows, grouped: buy / seasonings / pantry. view(row) -> {main, subs}
+function groupedLists(body, combined, checked, onToggle, view) {
+  const out = [];
+  for (const [cat, head] of GROUPS) {
+    const rows = combined.filter((c) => c.cat === cat).map((c) => ({ key: c.key, row: c, ...view(c) }));
+    if (!rows.length) continue;
+    if (head) body.append(el("h2", { textContent: head }));
+    body.append(checklist(rows, checked, onToggle));
+    out.push([head, rows]);
+  }
+  return out;
+}
+
+function asText(title, groups, checked) {
   const lines = [title];
   for (const [head, rows] of groups) {
-    if (!rows.length) continue;
+    const left = rows.filter((r) => !checked.has(r.key));
+    if (!left.length) continue;
     if (head) lines.push("", head);
-    rows.forEach((r) => lines.push("- " + r));
+    left.forEach((r) => lines.push("- " + r.line));
   }
   return lines.join("\n");
 }
@@ -130,31 +156,47 @@ function setBar(...buttons) {
 
 // --- one recipe ---------------------------------------------------------------------------------
 function showRecipe(r) {
-  const stateKey = "shop.recipe." + r.name;
+  const stateKey = "shop.recipe." + r.name, xKey = "shop.x." + r.name;
+  const x = load(xKey, 1);
   const checked = new Set(load(stateKey, []));
   const toggle = (k, on) => { on ? checked.add(k) : checked.delete(k); save(stateKey, [...checked]); };
   $("kicker").textContent = "Shopping list";
   $("title").textContent = r.name;
   const body = $("body"); body.replaceChildren();
-  if (r.items.length) body.append(checklist(r.items.map((text) => ({ text })), checked, toggle));
-  if (r.pantry.length) {
-    body.append(el("h2", { textContent: "Probably in your pantry" }), checklist(r.pantry.map((text) => ({ text })), checked, toggle));
+
+  const chips = el("div", { className: "chips" }, el("span", { className: "lead", textContent: "Make" }));
+  for (const [v, label] of SIZES) {
+    const b = button(label, () => { save(xKey, v); showRecipe(r); });
+    b.setAttribute("aria-pressed", String(v === x));
+    b.setAttribute("aria-label", v === 1 ? "the recipe as written" : v + " times the recipe");
+    chips.append(b);
   }
+  body.append(chips);
+  if (x !== 1) body.append(el("p", { className: "note", textContent: "Amounts are for " + times(x) + " the recipe. Use a bigger pan; cooking times can change too, so check for doneness." }));
+
+  // a line the recipe uses once is shown as written (scaled); one used twice is added up
+  const groups = groupedLists(body, Qty.combine(entries(r, x)), checked, toggle, (c) =>
+    c.parts.length === 1 ? { main: c.parts[0].text, subs: [], line: c.parts[0].text }
+                         : { main: Qty.rowText(c), subs: c.parts.map((p) => p.text), line: Qty.rowText(c) });
   body.append(el("p", { className: "note", textContent: "Tap an item to cross it off. Nothing is uploaded; this list lives in the link and on this phone." }));
-  const text = () => asText(r.name + " - shopping list",
-    [["", r.items.filter((x) => !checked.has(x))], ["Check the pantry for:", r.pantry.filter((x) => !checked.has(x))]]);
-  const inBasket = load(BASKET_KEY, []).some((b) => b.name === r.name);
+
+  const title = r.name + (x !== 1 ? " (" + times(x) + ")" : "") + " - shopping list";
+  const text = () => asText(title, groups, checked);
+  const mine = load(BASKET_KEY, []).find((b) => b.name === r.name);
+  const label = !mine ? "Add to my list" : (mine.x || 1) !== x ? "Update my list" : "In my list ✓";
   setBar(
-    button(inBasket ? "In my list ✓" : "Add to my list", () => { addToBasket(r); showTabs(); toast("Added to My list"); showRecipe(r); }, !inBasket),
+    button(label, () => { addToBasket(r, x); showTabs(); toast(mine ? "My list updated" : "Added to My list"); showRecipe(r); }, label !== "In my list ✓"),
     button("Share", () => share(text())),
     button("Copy", () => copy(text())),
   );
 }
 
 // --- several recipes, one trip ------------------------------------------------------------------
-function addToBasket(r) {
-  const basket = load(BASKET_KEY, []).filter((b) => b.name !== r.name);
-  basket.push({ name: r.name, items: r.items, pantry: r.pantry });
+function addToBasket(r, x) {
+  const basket = load(BASKET_KEY, []);
+  const i = basket.findIndex((b) => b.name === r.name);
+  const entry = { name: r.name, items: r.items, pantry: r.pantry, x };
+  i >= 0 ? (basket[i] = entry) : basket.push(entry);
   save(BASKET_KEY, basket);
 }
 
@@ -170,14 +212,20 @@ function showMine() {
     setBar();
     return;
   }
-  const rows = basket.flatMap((b) => b.items.map((text) => ({ text, from: b.name })));
-  const pantry = basket.flatMap((b) => b.pantry.map((text) => ({ text, from: b.name })));
-  body.append(checklist(rows, checked, toggle));
-  if (pantry.length) body.append(el("h2", { textContent: "Probably in your pantry" }), checklist(pantry, checked, toggle));
-  const key = (r) => r.from + "\u0001" + r.text;
-  const text = () => asText("Shopping list (" + basket.map((b) => b.name).join(", ") + ")",
-    [["", rows.filter((r) => !checked.has(key(r))).map((r) => r.text)],
-     ["Check the pantry for:", pantry.filter((r) => !checked.has(key(r))).map((r) => r.text)]]);
+  const recipes = el("ul", { className: "recipes" });
+  basket.forEach((b) => {
+    const x = b.x || 1;
+    recipes.append(el("li", {}, el("span", { textContent: b.name + (x !== 1 ? "  " + times(x) : "") }),
+      button("Remove", () => { save(BASKET_KEY, load(BASKET_KEY, []).filter((o) => o.name !== b.name)); showMine(); showTabs(); })));
+  });
+  body.append(recipes, el("p", { className: "note", textContent: "Amounts are added up across these recipes. Under each item: which recipe needs how much." }));
+
+  const combined = Qty.combine(basket.flatMap((b) => entries(b, b.x || 1)));
+  const groups = groupedLists(body, combined, checked, toggle, (c) => {
+    const who = [...new Set(c.parts.map((p) => p.from))];
+    return { main: Qty.rowText(c), subs: c.parts.map((p) => p.from + ": " + p.text), line: Qty.rowText(c) + " (" + who.join(", ") + ")" };
+  });
+  const text = () => asText("Shopping list (" + basket.map((b) => b.name + ((b.x || 1) !== 1 ? " " + times(b.x) : "")).join(", ") + ")", groups, checked);
   setBar(
     button("Share", () => share(text()), true),
     button("Copy", () => copy(text())),
