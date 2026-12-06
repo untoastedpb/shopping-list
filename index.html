@@ -209,7 +209,7 @@ function showMine() {
   const body = $("body"); body.replaceChildren();
   if (!basket.length) {
     body.append(el("p", { className: "note", textContent: "Empty. Scan a recipe's code and tap “Add to my list” to shop for several recipes at once." }));
-    setBar();
+    current ? setBar(button("Back to " + current.name, () => select("recipe"), true)) : setBar();
     return;
   }
   const recipes = el("ul", { className: "recipes" });
@@ -236,8 +236,8 @@ function showMine() {
 // --- tabs ---------------------------------------------------------------------------------------
 let current = null;
 function showTabs() {
-  const has = load(BASKET_KEY, []).length > 0;
-  $("tabs").hidden = !(current && has);
+  // Opened from a recipe's code: always keep both tabs, so an empty My list never strands you.
+  $("tabs").hidden = !current;
 }
 function select(which) {
   $("tabRecipe").setAttribute("aria-pressed", String(which === "recipe"));
