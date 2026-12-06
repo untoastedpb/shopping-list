@@ -35,6 +35,8 @@
   .recipes li { display: flex; align-items: center; gap: .5rem; padding: .55rem .5rem .55rem .9rem; }
   .recipes li span { flex: 1; }
   .recipes button { flex: none; padding: .2rem .55rem; font-size: .8rem; border-color: var(--line); color: var(--muted); }
+  .help p { margin: .3rem 0 .9rem; }
+  .help h2 { color: var(--accent); }
   .note { color: var(--muted); font-size: .9rem; }
   .toast { position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); background: #333; color: #fff; padding: .5rem .9rem; border-radius: 8px; font-size: .9rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
@@ -46,6 +48,7 @@
   <div class="tabs" id="tabs" hidden>
     <button type="button" id="tabRecipe" aria-pressed="true">This recipe</button>
     <button type="button" id="tabMine" aria-pressed="false">My list</button>
+    <button type="button" id="tabHelp" aria-pressed="false">How it works</button>
   </div>
   <p class="kicker" id="kicker">Shopping list</p>
   <h1 id="title">Shopping list</h1>
@@ -208,8 +211,8 @@ function showMine() {
   $("title").textContent = "My list";
   const body = $("body"); body.replaceChildren();
   if (!basket.length) {
-    body.append(el("p", { className: "note", textContent: "Empty. Scan a recipe's code and tap “Add to my list” to shop for several recipes at once." }));
-    current ? setBar(button("Back to " + current.name, () => select("recipe"), true)) : setBar();
+    body.append(el("p", { className: "note", textContent: "Empty. Scan a recipe's code and tap “Add to my list” to shop for several recipes at once. See “How it works” for more." }));
+    current ? setBar(button("Back to " + current.name, () => select("recipe"), true)) : setBar(button("How it works", () => select("help")));
     return;
   }
   const recipes = el("ul", { className: "recipes" });
@@ -233,21 +236,44 @@ function showMine() {
   );
 }
 
+// --- how it works -------------------------------------------------------------------------------
+const HELP = [
+  ["Each recipe's QR code", "Scan the code at the bottom of a recipe and its shopping list opens here. Seasonings and spices are grouped together, and oils you probably already have come last. Tap an item to cross it off."],
+  ["Make more or less", "The Make buttons (½× to 4×) change every amount for a smaller or bigger batch, and tidy the units (2 tbsp doubled becomes 1/4 cup). Only the shopping list changes: the book's steps and cooking times stay as written, so use a bigger pan and check for doneness."],
+  ["My list: several recipes, one trip", "Tap “Add to my list” on each recipe you plan to make. My list adds up the same ingredient across recipes into one total, and under each item shows which recipe needs how much. Liquids also show fluid ounces, so you can compare with can and carton sizes (a can of broth is usually 14.5 oz). If you change a recipe's batch size later, tap “Update my list”."],
+  ["Getting back to My list", "Scan the “My list” code at the front of the book, or bookmark this page. On iPhone: Share, then Add to Home Screen, and it opens like an app."],
+  ["Share, Copy, Remove, Clear", "Share sends whatever isn't crossed off yet to Notes, Reminders or a message. Copy puts it on the clipboard. Remove takes one recipe off My list; Clear empties the whole list."],
+  ["Your list stays on your phone", "Nothing is uploaded and there's no account. A recipe's list travels inside its QR code's link, and My list is saved in this phone's browser. Someone else who scans the same code gets their own separate list. Clearing your browser's data (or using a private tab) empties it."],
+];
+function showHelp() {
+  $("kicker").textContent = "Beginner Recipe Book";
+  $("title").textContent = "How the shopping lists work";
+  const body = $("body"); body.replaceChildren();
+  const box = el("div", { className: "help" });
+  for (const [head, text] of HELP) box.append(el("h2", { textContent: head }), el("p", { textContent: text }));
+  body.append(box);
+  const has = load(BASKET_KEY, []).length > 0;
+  current ? setBar(button("Back to " + current.name, () => select("recipe"), true))
+          : setBar(button(has ? "Open My list" : "My list", () => select("mine"), true));
+}
+
 // --- tabs ---------------------------------------------------------------------------------------
 let current = null;
 function showTabs() {
-  // Opened from a recipe's code: always keep both tabs, so an empty My list never strands you.
-  $("tabs").hidden = !current;
+  $("tabs").hidden = false;
+  $("tabRecipe").hidden = !current;
 }
 function select(which) {
-  $("tabRecipe").setAttribute("aria-pressed", String(which === "recipe"));
-  $("tabMine").setAttribute("aria-pressed", String(which === "mine"));
-  which === "recipe" && current ? showRecipe(current) : showMine();
+  if (which === "recipe" && !current) which = "mine";
+  for (const [id, w] of [["tabRecipe", "recipe"], ["tabMine", "mine"], ["tabHelp", "help"]]) $(id).setAttribute("aria-pressed", String(which === w));
+  which === "recipe" ? showRecipe(current) : which === "help" ? showHelp() : showMine();
   window.scrollTo(0, 0);
 }
 $("tabRecipe").addEventListener("click", () => select("recipe"));
 $("tabMine").addEventListener("click", () => select("mine"));
+$("tabHelp").addEventListener("click", () => select("help"));
 
+// No recipe in the link (the book's "My list" code, or a bookmark): My list, or How it works when the list is empty.
 function start() {
   current = parseHash();
   showTabs();
@@ -255,12 +281,8 @@ function start() {
     document.title = current.name + " - shopping list";
     select("recipe");
   } else {
-    select("mine");
-    if (!load(BASKET_KEY, []).length) {
-      $("kicker").textContent = "Beginner Recipe Book";
-      $("title").textContent = "Shopping list";
-      $("body").replaceChildren(el("p", { className: "note", textContent: "Scan the QR code at the bottom of a recipe to get its shopping list here." }));
-    }
+    document.title = "My shopping list";
+    select(location.hash === "#help" || !load(BASKET_KEY, []).length ? "help" : "mine");
   }
 }
 window.addEventListener("hashchange", start);
